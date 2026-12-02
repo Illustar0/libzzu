@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::Mutex as AsyncMutex;
 
-use crate::{Error, Result, auth::CasClient, crypto, http};
+use crate::{Decimal, Error, Result, auth::CasClient, crypto, http, money};
 
 mod code;
 mod energy;
@@ -299,19 +299,19 @@ impl EcardClient {
 
     /// 使用校园卡支付密码从卡余额扣款，为指定宿舍房间充值电费。
     ///
-    /// `amount` 为正整数充值金额（单位：元）。提交前会申请一次性交易号与服务端临时 SM2 公钥，
+    /// `amount` 为大于 `0` 且有效小数位不超过 2 位的充值金额（单位：元）。提交前会申请一次性交易号与服务端临时 SM2 公钥，
     /// 用公钥加密支付参数与本地随机生成的 SM4 密钥；服务端返回加密响应时再用该 SM4 密钥解密。
     ///
     /// # Errors
     ///
-    /// - `amount == 0` 或 `payment_password` 为空字符串时返回 [`Error::InvalidInput`]。
+    /// - `amount <= 0`、有效小数位超过 2 位，或 `payment_password` 为空字符串时返回 [`Error::InvalidInput`]。
     /// - 客户端尚未登录、公钥解析或加解密失败、网络异常或远端拒绝扣款时返回错误。
     /// - 支付响应缺失 `success` 确认字段时返回 [`Error::Decode`]，加密响应解密失败时返回 [`Error::Crypto`]；
     ///   两者均代表扣款结果未知，调用方须先核对余额再决定是否重试。
     pub async fn recharge_energy(
         &mut self,
         payment_password: &str,
-        amount: u32,
+        amount: Decimal,
         room: &RoomId,
     ) -> Result<()> {
         #[derive(Serialize)]
@@ -325,10 +325,9 @@ impl EcardClient {
             timestamp: i64,
             customfield: BTreeMap<String, String>,
         }
-        if amount == 0 || payment_password.is_empty() {
-            return Err(Error::invalid_input(
-                "充值金额必须大于 0，支付密码不能为空".into(),
-            ));
+        let amount = money::validate_recharge_amount(amount)?;
+        if payment_password.is_empty() {
+            return Err(Error::invalid_input("支付密码不能为空".into()));
         }
         let token = self.access_token().await?;
         let encryption = self.encryption(&token).await?;
@@ -809,5 +808,42 @@ mod tests {
         let err = parse_transaction_id_response(empty_tid).unwrap_err();
         assert!(err.is_decode());
         assert!(err.request().is_some());
+    }
+
+    #[tokio::test]
+    async fn recharge_energy_validates_decimal_amount_and_password_before_authentication() {
+        let cas = CasClient::new("", "", "test-device").unwrap();
+        let mut ecard = EcardClient::new(cas).unwrap();
+        let room: RoomId = "1-2--3-301".parse().unwrap();
+
+        for invalid in ["0", "-1", "-0.01", "0.001", "10.234"] {
+            let amount = Decimal::from_str_exact(invalid).unwrap();
+            assert!(
+                ecard
+                    .recharge_energy("123456", amount, &room)
+                    .await
+                    .unwrap_err()
+                    .is_invalid_input(),
+                "{invalid}"
+            );
+        }
+        assert!(
+            ecard
+                .recharge_energy("", Decimal::from_str_exact("10.25").unwrap(), &room)
+                .await
+                .unwrap_err()
+                .is_invalid_input()
+        );
+        for valid in ["0.01", "10", "10.5", "10.50", "10.500", "10.25"] {
+            let amount = Decimal::from_str_exact(valid).unwrap();
+            assert!(
+                ecard
+                    .recharge_energy("123456", amount, &room)
+                    .await
+                    .unwrap_err()
+                    .is_not_authenticated(),
+                "{valid}"
+            );
+        }
     }
 }

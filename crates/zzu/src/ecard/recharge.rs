@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 use super::{ECARD_URL, EcardClient};
-use crate::{Error, Result, http};
+use crate::{Decimal, Error, Result, http, money};
 
 const CASHIER_URL: &str = "https://payment.v.zzu.edu.cn/WapCashDesk";
 
@@ -17,7 +17,8 @@ const CASHIER_URL: &str = "https://payment.v.zzu.edu.cn/WapCashDesk";
 #[serde(rename_all = "camelCase")]
 pub struct RechargeConfig {
     /// 服务端预设的可选充值面额列表（单位：元）。
-    pub amounts: Vec<u32>,
+    #[serde(deserialize_with = "crate::money::deserialize_decimal_vec")]
+    pub amounts: Vec<Decimal>,
     /// 服务端是否开放网页收银台充值。
     pub is_browser_payment_enabled: bool,
 }
@@ -29,7 +30,7 @@ pub struct RechargeConfig {
 #[derive(Clone, Eq, PartialEq, Deserialize)]
 #[serde(try_from = "RawRechargeOrder")]
 pub struct RechargeOrder {
-    amount: u32,
+    amount: Decimal,
     payment: WapPayment,
     checkout_url: Url,
 }
@@ -69,7 +70,7 @@ impl schemars::JsonSchema for RechargeOrder {
             /// 学校收银台订单流水号。
             id: String,
             /// 订单充值金额（单位：元）。
-            amount: u32,
+            amount: Decimal,
             /// 收银台预支付载荷。
             payment: WapPayment,
             /// 未预选支付渠道的学校网页收银台 HTTPS 地址。
@@ -89,7 +90,7 @@ impl RechargeOrder {
 
     /// 返回订单充值金额（单位：元）。
     #[must_use]
-    pub fn amount(&self) -> u32 {
+    pub fn amount(&self) -> Decimal {
         self.amount
     }
 
@@ -310,14 +311,16 @@ impl EcardClient {
         parse_recharge_config_response(response)
     }
 
-    /// 创建指定整元金额 `amount` 的校园卡网页充值订单。
+    /// 创建指定金额 `amount`（单位：元）的校园卡网页充值订单。
+    ///
+    /// `amount` 必须大于 `0` 且有效小数位不超过 2 位。
     ///
     /// # Errors
     ///
-    /// - `amount == 0` 时返回 [`Error::InvalidInput`]。
+    /// - `amount <= 0` 或有效小数位超过 2 位时返回 [`Error::InvalidInput`]。
     /// - 校园卡服务未开放网页收银台充值时返回 [`Error::Remote`]。
     /// - 客户端尚未登录、网络请求失败，或返回的订单流水号与请求金额不一致时返回错误。
-    pub async fn create_recharge_order(&mut self, amount: u32) -> Result<RechargeOrder> {
+    pub async fn create_recharge_order(&mut self, amount: Decimal) -> Result<RechargeOrder> {
         #[derive(Serialize)]
         #[serde(rename_all = "camelCase")]
         struct Recharge<'a> {
@@ -326,9 +329,7 @@ impl EcardClient {
             return_url: String,
             timestamp: i64,
         }
-        if amount == 0 {
-            return Err(Error::invalid_input("充值金额必须大于 0 元".into()));
-        }
+        let amount = money::validate_recharge_amount(amount)?;
         let (config, pay_code) = self.fetch_recharge_config().await?;
         if !config.is_browser_payment_enabled {
             return Err(Error::remote("校园卡服务未开放网页充值".into()));
@@ -459,8 +460,8 @@ struct CreatedRecharge {
 }
 
 impl CreatedRecharge {
-    fn into_order(self, amount: u32) -> Result<RechargeOrder> {
-        validate_order_fields(Some(&self.partner_journo), amount, &self.wap_pay_info)?;
+    fn into_order(self, amount: Decimal) -> Result<RechargeOrder> {
+        let amount = validate_order_fields(Some(&self.partner_journo), amount, &self.wap_pay_info)?;
         let checkout_url = self.wap_pay_info.checkout_url(None)?;
         Ok(RechargeOrder {
             amount,
@@ -475,7 +476,8 @@ impl CreatedRecharge {
 struct RawRechargeOrder {
     #[serde(default)]
     id: Option<String>,
-    amount: u32,
+    #[serde(deserialize_with = "crate::money::deserialize_decimal")]
+    amount: Decimal,
     payment: WapPayment,
     checkout_url: String,
 }
@@ -484,10 +486,10 @@ impl TryFrom<RawRechargeOrder> for RechargeOrder {
     type Error = Error;
 
     fn try_from(raw: RawRechargeOrder) -> Result<Self> {
-        validate_order_fields(raw.id.as_deref(), raw.amount, &raw.payment)?;
+        let amount = validate_order_fields(raw.id.as_deref(), raw.amount, &raw.payment)?;
         let checkout_url = web_url(&raw.checkout_url)?;
         Ok(Self {
-            amount: raw.amount,
+            amount,
             payment: raw.payment,
             checkout_url,
         })
@@ -496,11 +498,13 @@ impl TryFrom<RawRechargeOrder> for RechargeOrder {
 
 fn validate_order_fields(
     expected_id: Option<&str>,
-    amount: u32,
+    amount: Decimal,
     payment: &WapPayment,
-) -> Result<()> {
+) -> Result<Decimal> {
     let info = &payment.order_info;
-    if amount == 0
+    let normalized = amount.normalize();
+    let expected_fen = money::recharge_amount_fen(normalized);
+    if expected_fen.is_none()
         || expected_id.is_some_and(|id| id != info.order_id)
         || [
             &info.partner_id,
@@ -510,13 +514,13 @@ fn validate_order_fields(
         ]
         .iter()
         .any(|field| field.is_empty())
-        || info.amount_fen.parse::<u64>().ok() != Some(u64::from(amount) * 100)
+        || info.amount_fen.parse::<u128>().ok() != expected_fen
     {
         return Err(Error::decode_message(
             "充值订单标识或金额与请求不一致".into(),
         ));
     }
-    Ok(())
+    Ok(normalized)
 }
 
 #[derive(Clone, Eq, PartialEq, Deserialize, Serialize)]
@@ -583,7 +587,8 @@ fn parse_recharge_config_response(
     }
     #[derive(Deserialize)]
     struct Amount {
-        amt: String,
+        #[serde(deserialize_with = "crate::money::deserialize_decimal")]
+        amt: Decimal,
     }
     let context = response.context.clone();
     let config: Config = http::ecard_data(response)?;
@@ -594,9 +599,12 @@ fn parse_recharge_config_response(
     let amounts = config
         .amt_group_list
         .into_iter()
-        .map(|amount| amount.amt.parse::<u32>().map_err(Error::decode))
-        .collect::<Result<_>>()
-        .map_err(|error| error.with_request(context))?;
+        .map(|amount| {
+            money::validate_recharge_amount(amount.amt).map_err(|_| {
+                Error::decode_message("充值配置包含无效面额".into()).with_request(context.clone())
+            })
+        })
+        .collect::<Result<_>>()?;
     Ok((
         RechargeConfig {
             amounts,
@@ -750,7 +758,7 @@ mod tests {
             "wapPayInfo": {
                 "orderInfo": {
                     "partnerid": "partner", "journo": "school-order",
-                    "merchantno": "merchant", "channelno": "103", "txamt": "1000",
+                    "merchantno": "merchant", "channelno": "103", "txamt": "1025",
                     "goodsname": "校园卡充值", "payResultUrl": "https://example.test/result",
                 },
                 "callPaywayid": "", "callAccountid": "",
@@ -758,9 +766,11 @@ mod tests {
             },
         });
         let created: CreatedRecharge = serde_json::from_value(payload.clone()).unwrap();
-        let order = created.into_order(10).unwrap();
+        let order = created
+            .into_order(Decimal::from_str_exact("10.25").unwrap())
+            .unwrap();
         assert_eq!(order.id(), "school-order");
-        assert_eq!(order.amount(), 10);
+        assert_eq!(order.amount(), Decimal::from_str_exact("10.25").unwrap());
         assert_eq!(
             order.checkout_url().path(),
             "/WapCashDesk/e-pay/payways.html"
@@ -811,7 +821,7 @@ mod tests {
         assert!(!format!("{order:?}").contains("test-payment-secret"));
         let serialized_order = serde_json::to_value(&order).unwrap();
         assert_eq!(serialized_order["id"], "school-order");
-        assert_eq!(serialized_order["amount"], 10);
+        assert_eq!(serialized_order["amount"], "10.25");
         let restored: RechargeOrder = serde_json::from_value(serialized_order.clone()).unwrap();
         assert_eq!(restored, order);
         assert_eq!(
@@ -819,20 +829,26 @@ mod tests {
             order.checkout_url_for(channel).unwrap()
         );
 
-        let mut tampered_amount = serialized_order.clone();
-        tampered_amount["amount"] = json!(20);
-        assert!(serde_json::from_value::<RechargeOrder>(tampered_amount).is_err());
+        for (field, value) in [
+            ("amount", json!("20")),
+            ("amount", json!("10.251")),
+            ("id", json!("other-order")),
+            ("checkoutUrl", json!("http://payment.v.zzu.edu.cn/pay")),
+        ] {
+            let mut tampered = serialized_order.clone();
+            tampered[field] = value;
+            assert!(serde_json::from_value::<RechargeOrder>(tampered).is_err());
+        }
 
-        let mut tampered_id = serialized_order.clone();
-        tampered_id["id"] = json!("other-order");
-        assert!(serde_json::from_value::<RechargeOrder>(tampered_id).is_err());
-
-        let mut insecure_url = serialized_order;
-        insecure_url["checkoutUrl"] = json!("http://payment.v.zzu.edu.cn/pay");
-        assert!(serde_json::from_value::<RechargeOrder>(insecure_url).is_err());
-
-        let created: CreatedRecharge = serde_json::from_value(payload).unwrap();
-        assert!(created.into_order(20).unwrap_err().is_decode());
+        for mismatched in ["20", "10.251"] {
+            let created: CreatedRecharge = serde_json::from_value(payload.clone()).unwrap();
+            assert!(
+                created
+                    .into_order(Decimal::from_str_exact(mismatched).unwrap())
+                    .unwrap_err()
+                    .is_decode()
+            );
+        }
     }
 
     #[test]
@@ -968,7 +984,7 @@ mod tests {
         assert_eq!(
             config,
             RechargeConfig {
-                amounts: vec![10],
+                amounts: vec![Decimal::from(10)],
                 is_browser_payment_enabled: false,
             }
         );
@@ -980,12 +996,12 @@ mod tests {
             json!({
                 "success": true,
                 "resultData": {
-                    "amtGroupList": [{"amt": "20"}, {"amt": "50"}],
+                    "amtGroupList": [{"amt": "20"}, {"amt": "50.50"}],
                     "wapPayEnable": true,
                     "wapPayCode": " 01 "
                 }
             }),
-            config_context,
+            config_context.clone(),
         );
         let (enabled, code) = parse_recharge_config_response(enabled_code).unwrap();
         assert_eq!(code, "01");
@@ -993,11 +1009,55 @@ mod tests {
         assert_eq!(
             encoded,
             json!({
-                "amounts": [20, 50],
+                "amounts": ["20", "50.5"],
                 "isBrowserPaymentEnabled": true,
             })
         );
         let restored: RechargeConfig = serde_json::from_value(encoded).unwrap();
         assert_eq!(restored, enabled);
+
+        let invalid_preset = http::JsonResponse::new(
+            json!({
+                "success": true,
+                "resultData": {
+                    "amtGroupList": [{"amt": "10.005"}],
+                    "wapPayEnable": true,
+                    "wapPayCode": "01"
+                }
+            }),
+            config_context,
+        );
+        let err = parse_recharge_config_response(invalid_preset).unwrap_err();
+        assert!(err.is_decode());
+        assert!(err.request().is_some());
+    }
+
+    #[tokio::test]
+    async fn create_recharge_order_validates_decimal_amount_before_authentication() {
+        let cas = crate::auth::CasClient::new("", "", "test-device").unwrap();
+        let mut ecard = EcardClient::new(cas).unwrap();
+
+        for invalid in ["0", "-0.01", "0.001", "10.234"] {
+            let amount = Decimal::from_str_exact(invalid).unwrap();
+            assert!(
+                ecard
+                    .create_recharge_order(amount)
+                    .await
+                    .unwrap_err()
+                    .is_invalid_input(),
+                "{invalid}"
+            );
+        }
+        for valid in ["0.01", "10", "10.5", "10.50", "10.500", "10.25"] {
+            let amount = Decimal::from_str_exact(valid).unwrap();
+            assert!(
+                ecard
+                    .create_recharge_order(amount)
+                    .await
+                    .unwrap_err()
+                    .is_not_authenticated(),
+                "{valid}"
+            );
+        }
     }
 }

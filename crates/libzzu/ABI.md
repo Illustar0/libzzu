@@ -207,7 +207,7 @@ zzu_runtime_free(runtime);
 - **严进宽出**：
   - **请求与配置拒绝未知字段**：所有带参方法与配置对象默认开启未知字段校验，字段名拼写错误（如误传 `"semester_id"`）会立即返回 `ZZU_INVALID_INPUT`，绝不静默忽略而退回默认值。仅三处例外：无参方法不解析 `params`；`ZzuCasClient` 的 `set_tokens` 忽略多余字段并兼容 `"idToken"` 别名；校园卡支付相关方法的 `order` 字段允许携带 `create_recharge_order` 返回对象中的 `id` 与内部扩展字段。
   - **响应须忽略未知字段**：次版本升级可能在任意响应对象中新增字段，SDK 反序列化时**必须**忽略未知属性。
-- **金额精度**：查询返回的货币金额（如 `balance`）一律编码为精确的十进制字符串（如 `"12.34"`），SDK 须映射为高精度十进制类型（如 `Decimal`、`BigDecimal`），**不得**转换为二进制浮点数。充值参数与面额配置中的 `amount`、`amounts` 单位都是元，不是分，取值为正整数（`uint32`）。
+- **金额精度**：所有货币金额（如 `balance`、交易金额、电价、充值面额 `amounts` 与订单金额 `amount`）在响应中一律编码为精确的十进制字符串（如 `"12.34"`），单位都是元而非分，SDK 须映射为高精度十进制类型（如 `Decimal`、`BigDecimal`），**不得**转换为二进制浮点数。充值请求中的 `amount` 推荐使用十进制字符串（亦兼容精确 JSON 数字），须大于 `0` 且有效小数位不超过 2 位。
 - **日期、时刻与带时区时间**：
   - 公历日期采用 `YYYY-MM-DD` 字符串（如 `"2026-10-26"`）。
   - 不绑定日期的每日时刻（如作息节次起止时间）采用 ISO 8601 `HH:MM:SS` 字符串（如 `"08:00:00"`，反序列化同时兼容 `"HH:MM"`），小数秒按需输出，最多 9 位。
@@ -378,9 +378,9 @@ zzu_runtime_free(runtime);
 | `locations` | `parent: string` | `{"id": string, "name": string}[]` | 按层级检索电控位置目录（按 `id` 字典序升序排列，`area`、`building`、`level` 各段均非空且不含 `-`）：`parent` 依次传 `""`（区域）、`"area"`（如 `"1"`，楼栋）、`"area-building"`（如 `"1-2"`，单元/楼层）、`"area-building--level"`（如 `"1-2--3"`，房间，返回的 `id` 为合法房间号）；格式不符返回 `ZZU_INVALID_INPUT` |
 | `energy_account` | `room?: string` | `EnergyAccount` | 查询指定房间（省略时取 `default_room`）的电控账户详情（剩余电量、电价单价、电费余额、校园卡余额快照与表计状态）；`room` 格式非法时返回 `ZZU_INVALID_INPUT` |
 | `remaining_energy` | `room?: string` | `number` | 查询指定房间（省略时取 `default_room`）的剩余电量（`float64`，单位：度）；需电价、房间名称或表计状态时请改用 `energy_account` |
-| `recharge_energy` | `paymentPassword: string`、`amount: integer`、`room: string` | `null` | 使用校园卡支付密码从卡余额扣款充入电费；`amount` 为正整数元（`uint32`），`room` 为合法房间号。若响应缺失确认字段将返回 `ZZU_DECODE_ERROR`，加密响应解密失败将返回 `ZZU_CRYPTO_ERROR`，两者扣款结果均未知，重试前须先查余额或核对账单流水 |
-| `recharge_config` | 无 | `{"amounts": uint32[], "isBrowserPaymentEnabled": boolean}` | 查询校园卡充值可选面额列表（元）及网页收银台充值开关状态 |
-| `create_recharge_order` | `amount: integer` | `Order` | 创建指定正整数元（`uint32`）的校园卡充值订单；网页充值未开放时返回 `ZZU_REMOTE_ERROR` |
+| `recharge_energy` | `paymentPassword: string`、`amount: string`、`room: string` | `null` | 使用校园卡支付密码从卡余额扣款充入电费；`amount` 为大于 `0` 且有效小数位不超过 2 位的十进制元（推荐传字符串如 `"10.50"`，亦兼容 JSON 数字），`room` 为合法房间号。若响应缺失确认字段将返回 `ZZU_DECODE_ERROR`，加密响应解密失败将返回 `ZZU_CRYPTO_ERROR`，两者扣款结果均未知，重试前须先查余额或核对账单流水 |
+| `recharge_config` | 无 | `{"amounts": string[], "isBrowserPaymentEnabled": boolean}` | 查询校园卡充值可选面额列表（十进制元字符串）及网页收银台充值开关状态 |
+| `create_recharge_order` | `amount: string` | `Order` | 创建指定金额的校园卡充值订单；`amount` 为大于 `0` 且有效小数位不超过 2 位的十进制元（推荐传字符串如 `"10.50"`，亦兼容 JSON 数字）；网页充值未开放时返回 `ZZU_REMOTE_ERROR` |
 | `payment_channels` | `order: Order` | `Channel[]` | 查询该订单在学校收银台可用的支付渠道列表 |
 | `prepare_payment` | `order: Order`、`channel: Channel`、`context?: PaymentContext` | `PaymentAction` | 向收银台预下单并提取最终拉起第三方支付的跳转或表单动作 |
 
@@ -390,7 +390,7 @@ zzu_runtime_free(runtime);
 - **`Transaction`**：`{"id": string, "time": string, "amount": string, "merchantName": string, "summary": string, "isRefund": boolean}`。其中 `id` 为交易流水号，`time` 为 `Asia/Shanghai` 时区的 RFC 9557 时间字符串，`amount` 为带符号精确十进制元字符串（消费通常为负数如 `"-12.50"`，充值与补助通常为正数如 `"50.00"`），`isRefund` 表示是否为退款记录。
 - **`EnergyAccount`**：`{"room": string, "roomName": string | null, "remainingEnergy": float64, "unitPrice": string | null, "electricityBalance": string | null, "cardBalance": string | null, "status": string | null}`。其中 `room` 为实际查询的规范房间号（格式为 `area-building--level-room`），`roomName` 为完整位置名称（省略 `room` 查询默认房间或传入的 `room` 命中已缓存默认房间时返回，直接查询未缓存的其他房间时为 `null`），`remainingEnergy` 为剩余电量（度 / kWh），`unitPrice`（电价单价，元/度）、`electricityBalance`（按金额计费房间的电费余额，元）与 `cardBalance`（查询时刻的校园卡余额快照，元）在服务端提供时均为精确十进制字符串，`status` 为电控表计运行状态描述（如 `"正常"`）。
 
-- **`Order`**：包含公开字段 `id`（`string`，订单号）、`amount`（`uint32`，充值金额，单位元）、`checkoutUrl`（`string`，默认收银台 HTTPS 地址）以及内部不透明字段 `payment`。调用 `payment_channels`、`prepare_payment` 或 `zzu_recharge_order_checkout_url_for` 时将整个 `Order` JSON 对象原样传回即可；该对象可序列化保存并在新进程中恢复以继续支付，但内部含支付凭据，**严禁写入日志**。
+- **`Order`**：包含公开字段 `id`（`string`，订单号）、`amount`（`string`，充值金额，十进制元字符串，最多两位小数）、`checkoutUrl`（`string`，默认收银台 HTTPS 地址）以及内部不透明字段 `payment`。调用 `payment_channels`、`prepare_payment` 或 `zzu_recharge_order_checkout_url_for` 时将整个 `Order` JSON 对象原样传回即可；该对象可序列化保存并在新进程中恢复以继续支付，但内部含支付凭据，**严禁写入日志**。
 - **`Channel`**：`{"id": string, "name": string, "accountId": string | null}`。作为入参传回时 `id`（非空）与 `name` 必填，`accountId` 可省略或传 `null`。
 - **`PaymentContext`**：`{"device?": "android" | "ios", "payerIp?": string | null}`，整个对象及各字段均可省略。`device` 默认 `"android"`；`payerIp` 为 IPv4/IPv6 地址字符串，省略时按空字符串上报。
 - **`PaymentAction`**：按 `kind` 标签区分两种联合体结构：

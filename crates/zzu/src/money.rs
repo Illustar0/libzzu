@@ -2,7 +2,9 @@ use rust_decimal::Decimal;
 use serde::{Deserialize, Deserializer, de};
 use serde_json::Value;
 
-fn parse_decimal_value<E: de::Error>(value: Value) -> Result<Decimal, E> {
+use crate::{Error, Result};
+
+fn parse_decimal_value<E: de::Error>(value: Value) -> std::result::Result<Decimal, E> {
     let text = match value {
         Value::String(text) => text,
         Value::Number(number) => number.to_string(),
@@ -20,17 +22,48 @@ fn parse_decimal_value<E: de::Error>(value: Value) -> Result<Decimal, E> {
 
 pub(crate) fn deserialize_decimal<'de, D: Deserializer<'de>>(
     deserializer: D,
-) -> Result<Decimal, D::Error> {
+) -> std::result::Result<Decimal, D::Error> {
     parse_decimal_value(Value::deserialize(deserializer)?)
 }
 
 pub(crate) fn deserialize_optional_decimal<'de, D: Deserializer<'de>>(
     deserializer: D,
-) -> Result<Option<Decimal>, D::Error> {
+) -> std::result::Result<Option<Decimal>, D::Error> {
     match Value::deserialize(deserializer)? {
         Value::Null => Ok(None),
         value => parse_decimal_value(value).map(Some),
     }
+}
+
+pub(crate) fn deserialize_decimal_vec<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Vec<Decimal>, D::Error> {
+    Vec::<Value>::deserialize(deserializer)?
+        .into_iter()
+        .map(parse_decimal_value)
+        .collect()
+}
+
+/// 校验充值金额（单位：元）大于 0 且有效小数位不超过 2 位，返回去除尾随零后的规范值。
+pub(crate) fn validate_recharge_amount(amount: Decimal) -> Result<Decimal> {
+    let normalized = amount.normalize();
+    if normalized <= Decimal::ZERO || normalized.scale() > 2 {
+        return Err(Error::invalid_input(
+            "充值金额必须大于 0 元且最多保留两位小数".into(),
+        ));
+    }
+    Ok(normalized)
+}
+
+/// 将大于 0 且有效小数位不超过 2 位的金额（单位：元）精确换算为整数分；不满足条件时返回 `None`。
+pub(crate) fn recharge_amount_fen(amount: Decimal) -> Option<u128> {
+    let normalized = amount.normalize();
+    if normalized <= Decimal::ZERO || normalized.scale() > 2 {
+        return None;
+    }
+    let mantissa = u128::try_from(normalized.mantissa()).ok()?;
+    let factor = 10_u128.pow(2 - normalized.scale());
+    mantissa.checked_mul(factor)
 }
 
 #[cfg(test)]
@@ -91,6 +124,43 @@ mod tests {
         ] {
             let value: Value = serde_json::from_str(json).unwrap();
             assert!(deserialize_decimal(&value).is_err(), "{json}");
+        }
+    }
+
+    #[test]
+    fn recharge_amount_validation_enforces_positive_two_decimal_places_and_exact_fen() {
+        for (input, expected_text, expected_fen) in [
+            ("0.01", "0.01", 1_u128),
+            ("0.1", "0.1", 10),
+            ("0.10", "0.1", 10),
+            ("10", "10", 1000),
+            ("10.00", "10", 1000),
+            ("10.50", "10.5", 1050),
+            ("10.500", "10.5", 1050),
+            ("10.25", "10.25", 1025),
+            ("10.2500", "10.25", 1025),
+        ] {
+            let amount = Decimal::from_str_exact(input).unwrap();
+            let normalized = validate_recharge_amount(amount).unwrap();
+            assert_eq!(normalized.to_string(), expected_text, "{input}");
+            assert_eq!(recharge_amount_fen(amount), Some(expected_fen), "{input}");
+        }
+        assert_eq!(
+            recharge_amount_fen(Decimal::MAX),
+            Some(7_922_816_251_426_433_759_354_395_033_500_u128)
+        );
+
+        for invalid in [
+            "0", "-0", "-0.00", "-0.01", "-10", "0.001", "1.234", "10.005", "0.0001",
+        ] {
+            let amount = Decimal::from_str_exact(invalid).unwrap();
+            assert!(
+                validate_recharge_amount(amount)
+                    .unwrap_err()
+                    .is_invalid_input(),
+                "{invalid}"
+            );
+            assert_eq!(recharge_amount_fen(amount), None, "{invalid}");
         }
     }
 }

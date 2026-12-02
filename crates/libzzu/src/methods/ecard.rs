@@ -1,10 +1,14 @@
 use std::ffi::{c_char, c_void};
 
 use jiff::civil::Date;
-use serde::{Deserialize, Serialize};
-use zzu::ecard::{
-    EcardClient, PaymentChannel, PaymentContext, RechargeOrder, RoomId, TransactionKind,
-    TransactionQuery,
+use serde::{Deserialize, Deserializer, Serialize, de};
+use serde_json::Value;
+use zzu::{
+    Decimal,
+    ecard::{
+        EcardClient, PaymentChannel, PaymentContext, RechargeOrder, RoomId, TransactionKind,
+        TransactionQuery,
+    },
 };
 
 use super::{Guarded, ZzuCasClient, done, parse, reply};
@@ -65,18 +69,36 @@ impl Transactions {
     }
 }
 
+fn deserialize_decimal<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Decimal, D::Error> {
+    let text = match Value::deserialize(deserializer)? {
+        Value::String(text) => text,
+        Value::Number(number) => number.to_string(),
+        _ => return Err(de::Error::custom("金额必须为十进制数字或字符串")),
+    };
+    let text = text.trim();
+    match text.split_once(['e', 'E']) {
+        Some((base, _)) => {
+            Decimal::from_str_exact(base).and_then(|_| Decimal::from_scientific(text))
+        }
+        None => Decimal::from_str_exact(text),
+    }
+    .map_err(de::Error::custom)
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RechargeEnergy {
     payment_password: String,
-    amount: u32,
+    #[serde(deserialize_with = "deserialize_decimal")]
+    amount: Decimal,
     room: String,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct CreateOrder {
-    amount: u32,
+    #[serde(deserialize_with = "deserialize_decimal")]
+    amount: Decimal,
 }
 
 #[derive(Deserialize)]

@@ -232,7 +232,12 @@ fn eas_models_preserve_canonical_shapes_open_enums_and_recursive_modules() {
 fn ecard_models_align_room_id_recharge_order_form_fields_and_decimals() {
     let _ = schema_for!(zzu::ecard::PaymentCode);
     let _ = schema_for!(zzu::ecard::EnergyAccount);
-    let _ = schema_for!(zzu::ecard::RechargeConfig);
+    let decimal_type = schema_value::<zzu::Decimal>()["type"].clone();
+    let config_schema = schema_value::<zzu::ecard::RechargeConfig>();
+    assert_eq!(
+        config_schema["properties"]["amounts"]["items"]["type"],
+        decimal_type
+    );
     let _ = schema_for!(zzu::ecard::PaymentChannel);
     let _ = schema_for!(zzu::ecard::PaymentDevice);
     let _ = schema_for!(zzu::ecard::PaymentContext);
@@ -247,7 +252,7 @@ fn ecard_models_align_room_id_recharge_order_form_fields_and_decimals() {
 
     let order_json = json!({
         "id": "school-order",
-        "amount": 10,
+        "amount": "10.25",
         "checkoutUrl": "https://payment.v.zzu.edu.cn/WapCashDesk/e-pay/payways.html",
         "payment": {
             "orderInfo": {
@@ -255,7 +260,7 @@ fn ecard_models_align_room_id_recharge_order_form_fields_and_decimals() {
                 "journo": "school-order",
                 "merchantno": "merchant",
                 "channelno": "103",
-                "txamt": "1000"
+                "txamt": "1025"
             },
             "callPaywayid": "",
             "callAccountid": "",
@@ -266,6 +271,7 @@ fn ecard_models_align_room_id_recharge_order_form_fields_and_decimals() {
     let reencoded_order = serde_json::to_value(&order).unwrap();
     let order_schema = schema_value::<zzu::ecard::RechargeOrder>();
     assert_eq!(order_schema["title"], "RechargeOrder");
+    assert_eq!(order_schema["properties"]["amount"]["type"], decimal_type);
     assert_eq!(
         property_keys(&order_schema),
         reencoded_order

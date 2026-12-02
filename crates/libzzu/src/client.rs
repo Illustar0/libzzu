@@ -631,6 +631,57 @@ mod tests {
     }
 
     #[test]
+    fn recharge_amounts_validate_decimal_precision_before_authentication() {
+        let fixture = Fixture::new();
+        let ecard = fixture.ecard();
+        for invalid in [
+            br#"{"amount":"0"}"#.as_slice(),
+            br#"{"amount":"-1"}"#,
+            br#"{"amount":"10.001"}"#,
+            br#"{"amount":10.123}"#,
+            br#"{"amount":"NaN"}"#,
+            br#"{"amount":null}"#,
+        ] {
+            assert_eq!(
+                call_async(zzu_ecard_call, ecard, c"create_recharge_order", invalid).0,
+                ZZU_INVALID_INPUT
+            );
+        }
+        for valid in [
+            br#"{"amount":"0.01"}"#.as_slice(),
+            br#"{"amount":"10.50"}"#,
+            br#"{"amount":10.25}"#,
+        ] {
+            assert_eq!(
+                call_async(zzu_ecard_call, ecard, c"create_recharge_order", valid).0,
+                ZZU_AUTHENTICATION_ERROR
+            );
+        }
+        for invalid in [
+            br#"{"paymentPassword":"123456","amount":"0","room":"1-2--3-301"}"#.as_slice(),
+            br#"{"paymentPassword":"123456","amount":"-0.01","room":"1-2--3-301"}"#,
+            br#"{"paymentPassword":"123456","amount":"1.234","room":"1-2--3-301"}"#,
+            br#"{"paymentPassword":"123456","amount":0.001,"room":"1-2--3-301"}"#,
+        ] {
+            assert_eq!(
+                call_async(zzu_ecard_call, ecard, c"recharge_energy", invalid).0,
+                ZZU_INVALID_INPUT
+            );
+        }
+        for valid in [
+            br#"{"paymentPassword":"123456","amount":"10.50","room":"1-2--3-301"}"#.as_slice(),
+            br#"{"paymentPassword":"123456","amount":10.25,"room":"1-2--3-301"}"#,
+        ] {
+            assert_eq!(
+                call_async(zzu_ecard_call, ecard, c"recharge_energy", valid).0,
+                ZZU_AUTHENTICATION_ERROR
+            );
+        }
+        // SAFETY: The handle came from its constructor and is released once.
+        unsafe { zzu_ecard_free(ecard) };
+    }
+
+    #[test]
     fn timetable_calendar_renders_and_validates_without_a_client() {
         let params = json!({
             "timetable": {
@@ -760,11 +811,11 @@ mod tests {
         let params = json!({
             "order": {
                 "id": "school-order",
-                "amount": 10,
+                "amount": "10.25",
                 "checkoutUrl": "https://payment.v.zzu.edu.cn/WapCashDesk/e-pay/payways.html",
                 "payment": {"orderInfo": {
                     "partnerid": "partner", "journo": "school-order", "merchantno": "merchant",
-                    "channelno": "103", "txamt": "1000",
+                    "channelno": "103", "txamt": "1025",
                 }},
             },
             "channel": {"id": "0106", "name": "支付宝"},
