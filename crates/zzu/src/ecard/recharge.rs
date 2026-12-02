@@ -502,10 +502,17 @@ fn validate_order_fields(
     payment: &WapPayment,
 ) -> Result<Decimal> {
     let info = &payment.order_info;
-    let normalized = amount.normalize();
-    let expected_fen = money::recharge_amount_fen(normalized);
-    if expected_fen.is_none()
-        || expected_id.is_some_and(|id| id != info.order_id)
+    let Ok(normalized) = money::validate_recharge_amount(amount) else {
+        return Err(Error::decode_message(
+            "充值订单标识或金额与请求不一致".into(),
+        ));
+    };
+    let txamt_yuan = info
+        .amount_fen
+        .parse::<i128>()
+        .ok()
+        .and_then(|fen| Decimal::try_from_i128_with_scale(fen, 2).ok());
+    if expected_id.is_some_and(|id| id != info.order_id)
         || [
             &info.partner_id,
             &info.order_id,
@@ -514,7 +521,7 @@ fn validate_order_fields(
         ]
         .iter()
         .any(|field| field.is_empty())
-        || info.amount_fen.parse::<u128>().ok() != expected_fen
+        || txamt_yuan != Some(normalized)
     {
         return Err(Error::decode_message(
             "充值订单标识或金额与请求不一致".into(),
@@ -847,6 +854,37 @@ mod tests {
                     .into_order(Decimal::from_str_exact(mismatched).unwrap())
                     .unwrap_err()
                     .is_decode()
+            );
+        }
+    }
+
+    #[test]
+    fn order_validation_converts_integer_fen_txamt_to_decimal_yuan() {
+        let mut payload = json!({
+            "partnerJourno": "school-order",
+            "wapPayInfo": {
+                "orderInfo": {
+                    "partnerid": "partner", "journo": "school-order",
+                    "merchantno": "merchant", "channelno": "103", "txamt": "1000",
+                },
+                "callPaywayid": "", "callAccountid": "", "extend": null,
+            },
+        });
+        let created: CreatedRecharge = serde_json::from_value(payload.clone()).unwrap();
+        let order = created
+            .into_order(Decimal::from_str_exact("10.00").unwrap())
+            .unwrap();
+        assert_eq!(order.amount().to_string(), "10");
+
+        for bad_txamt in ["1000.0", "-1000", "0", "not-a-number"] {
+            payload["wapPayInfo"]["orderInfo"]["txamt"] = json!(bad_txamt);
+            let created: CreatedRecharge = serde_json::from_value(payload.clone()).unwrap();
+            assert!(
+                created
+                    .into_order(Decimal::from_str_exact("10").unwrap())
+                    .unwrap_err()
+                    .is_decode(),
+                "{bad_txamt}"
             );
         }
     }

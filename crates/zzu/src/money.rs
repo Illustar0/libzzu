@@ -55,17 +55,6 @@ pub(crate) fn validate_recharge_amount(amount: Decimal) -> Result<Decimal> {
     Ok(normalized)
 }
 
-/// 将大于 0 且有效小数位不超过 2 位的金额（单位：元）精确换算为整数分；不满足条件时返回 `None`。
-pub(crate) fn recharge_amount_fen(amount: Decimal) -> Option<u128> {
-    let normalized = amount.normalize();
-    if normalized <= Decimal::ZERO || normalized.scale() > 2 {
-        return None;
-    }
-    let mantissa = u128::try_from(normalized.mantissa()).ok()?;
-    let factor = 10_u128.pow(2 - normalized.scale());
-    mantissa.checked_mul(factor)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -128,27 +117,22 @@ mod tests {
     }
 
     #[test]
-    fn recharge_amount_validation_enforces_positive_two_decimal_places_and_exact_fen() {
-        for (input, expected_text, expected_fen) in [
-            ("0.01", "0.01", 1_u128),
-            ("0.1", "0.1", 10),
-            ("0.10", "0.1", 10),
-            ("10", "10", 1000),
-            ("10.00", "10", 1000),
-            ("10.50", "10.5", 1050),
-            ("10.500", "10.5", 1050),
-            ("10.25", "10.25", 1025),
-            ("10.2500", "10.25", 1025),
+    fn recharge_amount_validation_enforces_positive_and_two_decimal_places() {
+        for (input, expected_text) in [
+            ("0.01", "0.01"),
+            ("0.1", "0.1"),
+            ("0.10", "0.1"),
+            ("10", "10"),
+            ("10.00", "10"),
+            ("10.50", "10.5"),
+            ("10.500", "10.5"),
+            ("10.25", "10.25"),
+            ("10.2500", "10.25"),
         ] {
             let amount = Decimal::from_str_exact(input).unwrap();
             let normalized = validate_recharge_amount(amount).unwrap();
             assert_eq!(normalized.to_string(), expected_text, "{input}");
-            assert_eq!(recharge_amount_fen(amount), Some(expected_fen), "{input}");
         }
-        assert_eq!(
-            recharge_amount_fen(Decimal::MAX),
-            Some(7_922_816_251_426_433_759_354_395_033_500_u128)
-        );
 
         for invalid in [
             "0", "-0", "-0.00", "-0.01", "-10", "0.001", "1.234", "10.005", "0.0001",
@@ -160,7 +144,6 @@ mod tests {
                     .is_invalid_input(),
                 "{invalid}"
             );
-            assert_eq!(recharge_amount_fen(amount), None, "{invalid}");
         }
     }
 }
