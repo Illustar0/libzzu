@@ -34,36 +34,36 @@ impl Default for TimetableOptions {
 }
 
 /// 课程学时与周次统计信息。
-#[derive(Clone, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct PeriodInfo {
     /// 课程总学时。
-    pub total: u32,
+    pub total: f64,
     /// 开课总周数。
     #[serde(default)]
-    pub weeks: Option<u32>,
+    pub weeks: Option<f64>,
     /// 每周学时数。
     #[serde(default)]
-    pub periods_per_week: Option<u32>,
+    pub periods_per_week: Option<f64>,
     /// 理论学时。
     #[serde(default)]
-    pub theory: Option<u32>,
+    pub theory: Option<f64>,
     /// 实验学时。
     #[serde(default)]
-    pub experiment: Option<u32>,
+    pub experiment: Option<f64>,
     /// 实践学时。
     #[serde(default)]
-    pub practice: Option<u32>,
+    pub practice: Option<f64>,
     /// 设计学时。
     #[serde(default)]
-    pub design: Option<u32>,
+    pub design: Option<f64>,
     /// 上机学时。
     #[serde(default)]
-    pub machine: Option<u32>,
+    pub machine: Option<f64>,
     /// 测验学时。
     #[serde(default)]
-    pub test: Option<u32>,
+    pub test: Option<f64>,
 }
 
 /// 课程目录级基础元数据。
@@ -372,7 +372,7 @@ pub struct SessionTeacher {
 }
 
 /// 实验排课关联的具体实验项目信息。
-#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ExperimentProject {
@@ -384,7 +384,7 @@ pub struct ExperimentProject {
     pub name_zh: String,
     /// 该实验项目总学时。
     #[serde(default)]
-    pub total_periods: Option<u32>,
+    pub total_periods: Option<f64>,
 }
 
 /// 上课教室及其所属教学楼与校区信息。
@@ -412,7 +412,7 @@ pub struct Room {
 ///
 /// 同教学班在同一时间、同一地点由多位教师合上的上游重复记录会无损合并为单条场次，
 /// 所有教师按顺序保留在 [`Self::teachers`] 中。
-#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[cfg_attr(
     feature = "schemars",
     derive(schemars::JsonSchema),
@@ -1080,37 +1080,47 @@ struct RawCourse {
 #[serde(rename_all = "camelCase")]
 struct RawPeriodInfo {
     #[serde(default, deserialize_with = "deserialize_null_default")]
-    total: u32,
+    total: f64,
     #[serde(default)]
-    weeks: Option<u32>,
+    weeks: Option<f64>,
     #[serde(default)]
-    periods_per_week: Option<u32>,
+    periods_per_week: Option<f64>,
     #[serde(default)]
-    theory: Option<u32>,
+    theory: Option<f64>,
     #[serde(default)]
-    experiment: Option<u32>,
+    experiment: Option<f64>,
     #[serde(default)]
-    practice: Option<u32>,
+    practice: Option<f64>,
     #[serde(default)]
-    design: Option<u32>,
+    design: Option<f64>,
     #[serde(default)]
-    machine: Option<u32>,
+    machine: Option<f64>,
     #[serde(default)]
-    test: Option<u32>,
+    test: Option<f64>,
+}
+
+fn non_negative_finite(value: Option<f64>) -> Option<f64> {
+    value
+        .filter(|&number| number.is_finite() && number >= 0.0)
+        .map(|number| if number > 0.0 { number } else { 0.0 })
 }
 
 impl From<RawPeriodInfo> for PeriodInfo {
     fn from(raw: RawPeriodInfo) -> Self {
         Self {
-            total: raw.total,
-            weeks: raw.weeks,
-            periods_per_week: raw.periods_per_week,
-            theory: raw.theory,
-            experiment: raw.experiment,
-            practice: raw.practice,
-            design: raw.design,
-            machine: raw.machine,
-            test: raw.test,
+            total: if raw.total.is_finite() && raw.total > 0.0 {
+                raw.total
+            } else {
+                0.0
+            },
+            weeks: non_negative_finite(raw.weeks),
+            periods_per_week: non_negative_finite(raw.periods_per_week),
+            theory: non_negative_finite(raw.theory),
+            experiment: non_negative_finite(raw.experiment),
+            practice: non_negative_finite(raw.practice),
+            design: non_negative_finite(raw.design),
+            machine: non_negative_finite(raw.machine),
+            test: non_negative_finite(raw.test),
         }
     }
 }
@@ -1220,7 +1230,11 @@ pub(super) fn build_timetable(
                 entry.id
             )));
         }
-        let has_experiment_hours = entry.course.period_info.experiment.is_some();
+        let has_experiment_hours = entry
+            .course
+            .period_info
+            .experiment
+            .is_some_and(|hours| hours.is_finite() && hours > 0.0);
         if !entry.code.trim().is_empty() {
             code_to_class_id.insert(entry.code.trim().to_owned(), entry.id);
         }
@@ -1246,12 +1260,14 @@ pub(super) fn build_timetable(
 
     for mut entry in experiment_entries {
         let schedules = std::mem::take(&mut entry.schedules);
+        let total_periods = (entry.course.period_info.total.is_finite()
+            && entry.course.period_info.total > 0.0)
+            .then_some(entry.course.period_info.total);
         let project = ExperimentProject {
             id: entry.course.id,
             code: entry.course.code.clone(),
             name_zh: entry.course.name_zh.clone(),
-            total_periods: (entry.course.period_info.total > 0)
-                .then_some(entry.course.period_info.total),
+            total_periods,
         };
         for schedule in schedules {
             let reference = schedule
@@ -1280,8 +1296,7 @@ pub(super) fn build_timetable(
                 && let Some(periods) = project.total_periods
                 && let Some(class) = classes.iter_mut().find(|class| class.id == class_id)
             {
-                class.course.period_info.total =
-                    class.course.period_info.total.saturating_add(periods);
+                class.course.period_info.total += periods;
             }
 
             let mut item_project = project.clone();
@@ -1930,7 +1945,7 @@ mod tests {
         let orphan = timetable.class(-9001).unwrap();
         assert_eq!(orphan.origin, ClassOrigin::StandaloneExperiment);
         assert_eq!(orphan.course.name_zh, "开放实验课");
-        assert_eq!(orphan.course.period_info.total, 4);
+        assert!((orphan.course.period_info.total - 4.0).abs() < f64::EPSILON);
     }
 
     #[test]
@@ -2056,5 +2071,130 @@ mod tests {
         assert!(err.is_decode());
         assert!(err.message().contains("classId=476767"));
         assert!(err.message().contains("scheduleGroupId=777888"));
+    }
+
+    #[test]
+    fn decodes_fractional_and_negative_period_info_from_json_value() {
+        let payload: Value = serde_json::from_str(
+            r#"[
+                {
+                    "id": 600001,
+                    "code": "101001-001",
+                    "bizTypeId": 2,
+                    "timeTableLayoutAssoc": 1,
+                    "course": {
+                        "id": 1001, "code": "101001", "nameZh": "单双周专业课", "credits": 1.5,
+                        "periodInfo": {
+                            "total": 24.5, "weeks": 1.5, "periodsPerWeek": 1.5,
+                            "theory": 16.5, "experiment": 3.5, "practice": 1.5,
+                            "design": 1.0, "machine": 1.5, "test": 0.5
+                        }
+                    },
+                    "scheduleState": "published",
+                    "schedules": []
+                },
+                {
+                    "id": 600002,
+                    "code": "101002-001",
+                    "bizTypeId": 2,
+                    "timeTableLayoutAssoc": 1,
+                    "course": {
+                        "id": 1002, "code": "101002", "nameZh": "脏数据课程", "credits": 1.0,
+                        "periodInfo": {
+                            "total": -4, "weeks": -1, "periodsPerWeek": -1.5,
+                            "theory": null, "experiment": -0.0
+                        }
+                    },
+                    "scheduleState": "published",
+                    "schedules": []
+                }
+            ]"#,
+        )
+        .unwrap();
+
+        let entries: Vec<RawCourseTableEntry> =
+            crate::http::deserialize_value(payload, Some("data")).unwrap();
+        let timetable = build_timetable(sample_semester(), entries, sample_unit_layouts()).unwrap();
+
+        let fractional = &timetable.class(600_001).unwrap().course.period_info;
+        assert!((fractional.total - 24.5).abs() < f64::EPSILON);
+        assert_eq!(fractional.weeks, Some(1.5));
+        assert_eq!(fractional.periods_per_week, Some(1.5));
+        assert_eq!(fractional.theory, Some(16.5));
+        assert_eq!(fractional.experiment, Some(3.5));
+        assert_eq!(fractional.practice, Some(1.5));
+        assert_eq!(fractional.design, Some(1.0));
+        assert_eq!(fractional.machine, Some(1.5));
+        assert_eq!(fractional.test, Some(0.5));
+
+        let sanitized = &timetable.class(600_002).unwrap().course.period_info;
+        assert!(sanitized.total.abs() < f64::EPSILON && sanitized.total.is_sign_positive());
+        assert_eq!(sanitized.weeks, None);
+        assert_eq!(sanitized.periods_per_week, None);
+        assert_eq!(sanitized.theory, None);
+        assert_eq!(sanitized.experiment, Some(0.0));
+        assert!(sanitized.experiment.unwrap().is_sign_positive());
+    }
+
+    #[test]
+    fn accumulates_fractional_experiment_project_periods() {
+        let payload: Value = serde_json::from_str(
+            r#"[
+                {
+                    "id": -9201, "code": "EXP9201", "bizTypeId": null,
+                    "course": {
+                        "id": -9301, "code": "EXP9201-A", "nameZh": "实验项目A",
+                        "credits": null, "periodInfo": {"total": 1.5}
+                    },
+                    "schedules": [{
+                        "scheduleGroupId": 88001, "date": "2026-10-18", "weekday": 7,
+                        "startTime": 800, "endTime": 940, "startUnit": 1, "endUnit": 2,
+                        "weekIndex": 6, "expCourseCodeOrNameZhStr": "[ORPHAN-DEC]独立半学时实验",
+                        "expProjectNameZh": "实验项目A"
+                    }]
+                },
+                {
+                    "id": -9201, "code": "EXP9201", "bizTypeId": null,
+                    "course": {
+                        "id": -9302, "code": "EXP9201-B", "nameZh": "实验项目B",
+                        "credits": null, "periodInfo": {"total": 2.5}
+                    },
+                    "schedules": [{
+                        "scheduleGroupId": 88002, "date": "2026-10-25", "weekday": 7,
+                        "startTime": 800, "endTime": 1055, "startUnit": 1, "endUnit": 3,
+                        "weekIndex": 7, "expCourseCodeOrNameZhStr": "[ORPHAN-DEC]独立半学时实验",
+                        "expProjectNameZh": "实验项目B"
+                    }]
+                }
+            ]"#,
+        )
+        .unwrap();
+
+        let entries: Vec<RawCourseTableEntry> =
+            crate::http::deserialize_value(payload, Some("data")).unwrap();
+        let timetable = build_timetable(sample_semester(), entries, sample_unit_layouts()).unwrap();
+
+        let orphan = timetable.class(-9201).unwrap();
+        assert!((orphan.course.period_info.total - 4.0).abs() < f64::EPSILON);
+        assert_eq!(
+            timetable.sessions[0]
+                .experiment_project
+                .as_ref()
+                .unwrap()
+                .total_periods,
+            Some(1.5)
+        );
+        assert_eq!(
+            timetable.sessions[1]
+                .experiment_project
+                .as_ref()
+                .unwrap()
+                .total_periods,
+            Some(2.5)
+        );
+
+        let encoded = serde_json::to_value(&timetable).unwrap();
+        let restored: Timetable = serde_json::from_value(encoded).unwrap();
+        assert_eq!(restored, timetable);
     }
 }

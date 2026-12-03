@@ -159,7 +159,18 @@ fn eas_models_preserve_canonical_shapes_open_enums_and_recursive_modules() {
     let _ = schema_for!(zzu::eas::Exam);
     let _ = schema_for!(zzu::eas::ProgramCompletion);
     let _ = schema_for!(zzu::eas::TimetableOptions);
-    let _ = schema_for!(zzu::eas::Timetable);
+    let timetable_schema = schema_value::<zzu::eas::Timetable>();
+    let period_props = &timetable_schema["$defs"]["PeriodInfo"]["properties"];
+    assert_eq!(period_props["total"]["type"], "number");
+    assert_eq!(
+        period_props["periodsPerWeek"]["type"],
+        serde_json::json!(["number", "null"])
+    );
+    let project_props = &timetable_schema["$defs"]["ExperimentProject"]["properties"];
+    assert_eq!(
+        project_props["totalPeriods"]["type"],
+        serde_json::json!(["number", "null"])
+    );
     let _ = schema_for!(zzu::eas::Transcript);
 
     // CourseUnit uses #[serde(try_from = "RawCourseUnit")] + Time fields.
