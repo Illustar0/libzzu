@@ -34,6 +34,7 @@ const ECARD_URL: &str = "https://ecard.v.zzu.edu.cn/server/auth/host/open?host=1
 const LIBRARY_URL: &str = "https://library.zzu.edu.cn/sso/login/3rd/22757";
 const LIBRARY_RESERVATION_URL: &str = "http://order.lib.zzu.edu.cn/v4/login/cas";
 const LEAVE_URL: &str = "https://jf.v.zzu.edu.cn/jksb/servlet/qjxtcas?returnUrl=https%3A%2F%2Fjf.v.zzu.edu.cn%2Fleave%2Finforhome.jsp";
+const SPORTS_VENUE_RESERVATION_URL: &str = "https://cas.s.zzu.edu.cn/cas/login?service=https://yxxxh.zzu.edu.cn/yy-sys/?service=https%3A%2F%2Fyxxxh.zzu.edu.cn%2Fyy-sys%2F";
 
 /// 可通过统一身份认证获取单点登录跳转地址的业务系统。
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -49,6 +50,8 @@ pub enum Service {
     LibraryReservation,
     /// 学生请假系统。
     Leave,
+    /// 体育场馆预约系统。
+    SportsVenueReservation,
     /// 校长信箱系统。
     PresidentMailbox,
     /// 校园卡（一卡通）系统。
@@ -732,7 +735,7 @@ impl CasClient {
 
     /// 获取当前账号访问指定业务系统 `service` 的单点登录跳转 URL。
     ///
-    /// - [`Service::PresidentMailbox`]、[`Service::Ecard`] 与 [`Service::UndergradEas`]：直接在本地用 `user_token` 拼接携带令牌参数（`token=...` 或 `idToken=...`）的目标地址，不发起网络请求。
+    /// - [`Service::SportsVenueReservation`]、[`Service::PresidentMailbox`]、[`Service::Ecard`] 与 [`Service::UndergradEas`]：直接在本地用 `user_token` 拼接携带令牌参数（`token=...` 或 `idToken=...`）的目标地址，不发起网络请求。
     /// - 其余服务：携带 `user_token` 请求对应门户入口或 CAS 票据签发接口，不跟随重定向，直接提取响应头中的 `Location` 跳转地址。
     ///
     /// 返回的 URL 含单点登录票据或用户令牌，切勿写入日志。
@@ -748,6 +751,13 @@ impl CasClient {
             Service::Library => self.library_login_url().await,
             Service::LibraryReservation => self.library_reservation_login_url().await,
             Service::Leave => self.leave_login_url().await,
+            Service::SportsVenueReservation => {
+                let token = self.user_token().await?;
+                let url =
+                    Url::parse_with_params(SPORTS_VENUE_RESERVATION_URL, [("idToken", token)])
+                        .map_err(Error::decode)?;
+                Ok(url.into())
+            }
             Service::PresidentMailbox => self.token_login_url(PRESIDENT_MAILBOX_URL).await,
             Service::Ecard => self.token_login_url(ECARD_URL).await,
             Service::UndergradEas(service) => self.undergrad_eas_login_url(service).await,
