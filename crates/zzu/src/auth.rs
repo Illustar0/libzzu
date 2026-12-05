@@ -35,6 +35,7 @@ const LIBRARY_URL: &str = "https://library.zzu.edu.cn/sso/login/3rd/22757";
 const LIBRARY_RESERVATION_URL: &str = "http://order.lib.zzu.edu.cn/v4/login/cas";
 const LEAVE_URL: &str = "https://jf.v.zzu.edu.cn/jksb/servlet/qjxtcas?returnUrl=https%3A%2F%2Fjf.v.zzu.edu.cn%2Fleave%2Finforhome.jsp";
 const SPORTS_VENUE_RESERVATION_URL: &str = "https://cas.s.zzu.edu.cn/cas/login?service=https://yxxxh.zzu.edu.cn/yy-sys/?service=https%3A%2F%2Fyxxxh.zzu.edu.cn%2Fyy-sys%2F";
+const DIGITAL_LOGISTICS_URL: &str = "https://szhq.v.zzu.edu.cn/cass/waplogin";
 
 /// 可通过统一身份认证获取单点登录跳转地址的业务系统。
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -52,6 +53,8 @@ pub enum Service {
     Leave,
     /// 体育场馆预约系统。
     SportsVenueReservation,
+    /// 数字后勤平台。
+    DigitalLogistics,
     /// 校长信箱系统。
     PresidentMailbox,
     /// 校园卡（一卡通）系统。
@@ -757,6 +760,10 @@ impl CasClient {
                     Url::parse_with_params(SPORTS_VENUE_RESERVATION_URL, [("idToken", token)])
                         .map_err(Error::decode)?;
                 Ok(url.into())
+            }
+            Service::DigitalLogistics => {
+                self.assign_ticket(DIGITAL_LOGISTICS_URL, "数字后勤平台")
+                    .await
             }
             Service::PresidentMailbox => self.token_login_url(PRESIDENT_MAILBOX_URL).await,
             Service::Ecard => self.token_login_url(ECARD_URL).await,
