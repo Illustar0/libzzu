@@ -37,6 +37,8 @@ const LEAVE_URL: &str = "https://jf.v.zzu.edu.cn/jksb/servlet/qjxtcas?returnUrl=
 const SPORTS_VENUE_RESERVATION_URL: &str =
     "https://yxxxh.zzu.edu.cn/yy-sys/?service=https://yxxxh.zzu.edu.cn/yy-sys";
 const DIGITAL_LOGISTICS_URL: &str = "https://szhq.v.zzu.edu.cn/cass/waplogin";
+const ONLINE_SERVICE_HALL_URL: &str =
+    "https://ehall.v.zzu.edu.cn/?service=https://ehall.v.zzu.edu.cn";
 
 /// 可通过统一身份认证获取单点登录跳转地址的业务系统。
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -56,6 +58,8 @@ pub enum Service {
     SportsVenueReservation,
     /// 数字后勤平台。
     DigitalLogistics,
+    /// 网上办事大厅。
+    OnlineServiceHall,
     /// 校长信箱系统。
     PresidentMailbox,
     /// 校园卡（一卡通）系统。
@@ -740,7 +744,7 @@ impl CasClient {
     /// 获取当前账号访问指定业务系统 `service` 的单点登录跳转 URL。
     ///
     /// - [`Service::Email`]：携带 `user_token` 请求校园邮箱门户入口，不跟随重定向，直接提取响应头中的 `Location` 跳转地址。
-    /// - [`Service::Library`]、[`Service::LibraryReservation`]、[`Service::Leave`]、[`Service::SportsVenueReservation`] 与 [`Service::DigitalLogistics`]：直接在本地拼接 CAS 登录地址、`service` 参数与当前 `user_token` 的 `idToken` 参数，不发起网络请求。
+    /// - [`Service::Library`]、[`Service::LibraryReservation`]、[`Service::Leave`]、[`Service::SportsVenueReservation`]、[`Service::DigitalLogistics`] 与 [`Service::OnlineServiceHall`]：直接在本地拼接 CAS 登录地址、`service` 参数与当前 `user_token` 的 `idToken` 参数，不发起网络请求。
     /// - [`Service::PresidentMailbox`]、[`Service::Ecard`] 与 [`Service::UndergradEas`]：直接在本地用 `user_token` 拼接携带令牌参数（`token=...` 或 `idToken=...`）的目标地址，不发起网络请求。
     ///
     /// 返回的 URL 含单点登录票据或用户令牌，切勿写入日志。
@@ -760,6 +764,7 @@ impl CasClient {
                 self.cas_login_url(SPORTS_VENUE_RESERVATION_URL).await
             }
             Service::DigitalLogistics => self.cas_login_url(DIGITAL_LOGISTICS_URL).await,
+            Service::OnlineServiceHall => self.cas_login_url(ONLINE_SERVICE_HALL_URL).await,
             Service::PresidentMailbox => self.token_login_url(PRESIDENT_MAILBOX_URL).await,
             Service::Ecard => self.token_login_url(ECARD_URL).await,
             Service::UndergradEas(service) => self.undergrad_eas_login_url(service).await,
