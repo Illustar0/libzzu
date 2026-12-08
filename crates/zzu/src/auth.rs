@@ -34,7 +34,8 @@ const ECARD_URL: &str = "https://ecard.v.zzu.edu.cn/server/auth/host/open?host=1
 const LIBRARY_URL: &str = "https://library.zzu.edu.cn/sso/login/3rd/22757";
 const LIBRARY_RESERVATION_URL: &str = "http://order.lib.zzu.edu.cn/v4/login/cas";
 const LEAVE_URL: &str = "https://jf.v.zzu.edu.cn/jksb/servlet/qjxtcas?returnUrl=https%3A%2F%2Fjf.v.zzu.edu.cn%2Fleave%2Finforhome.jsp";
-const SPORTS_VENUE_RESERVATION_URL: &str = "https://cas.s.zzu.edu.cn/cas/login?service=https://yxxxh.zzu.edu.cn/yy-sys/?service=https%3A%2F%2Fyxxxh.zzu.edu.cn%2Fyy-sys%2F";
+const SPORTS_VENUE_RESERVATION_URL: &str =
+    "https://yxxxh.zzu.edu.cn/yy-sys/?service=https://yxxxh.zzu.edu.cn/yy-sys";
 const DIGITAL_LOGISTICS_URL: &str = "https://szhq.v.zzu.edu.cn/cass/waplogin";
 
 /// 可通过统一身份认证获取单点登录跳转地址的业务系统。
@@ -738,57 +739,49 @@ impl CasClient {
 
     /// 获取当前账号访问指定业务系统 `service` 的单点登录跳转 URL。
     ///
-    /// - [`Service::SportsVenueReservation`]、[`Service::PresidentMailbox`]、[`Service::Ecard`] 与 [`Service::UndergradEas`]：直接在本地用 `user_token` 拼接携带令牌参数（`token=...` 或 `idToken=...`）的目标地址，不发起网络请求。
-    /// - 其余服务：携带 `user_token` 请求对应门户入口或 CAS 票据签发接口，不跟随重定向，直接提取响应头中的 `Location` 跳转地址。
+    /// - [`Service::Email`]：携带 `user_token` 请求校园邮箱门户入口，不跟随重定向，直接提取响应头中的 `Location` 跳转地址。
+    /// - [`Service::Library`]、[`Service::LibraryReservation`]、[`Service::Leave`]、[`Service::SportsVenueReservation`] 与 [`Service::DigitalLogistics`]：直接在本地拼接 CAS 登录地址、`service` 参数与当前 `user_token` 的 `idToken` 参数，不发起网络请求。
+    /// - [`Service::PresidentMailbox`]、[`Service::Ecard`] 与 [`Service::UndergradEas`]：直接在本地用 `user_token` 拼接携带令牌参数（`token=...` 或 `idToken=...`）的目标地址，不发起网络请求。
     ///
     /// 返回的 URL 含单点登录票据或用户令牌，切勿写入日志。
     ///
     /// # Errors
     ///
     /// - 会话尚未登录或令牌不可用时，返回 [`Error::Authentication`]（细分为 [`AuthenticationErrorKind::NotAuthenticated`] 或 [`AuthenticationErrorKind::TokenExpired`]）。
-    /// - 申请跳转票据时网络传输失败或返回非 2xx/3xx 状态码，返回 [`Error::Transport`] 或 [`Error::Http`]。
+    /// - 请求重定向地址时网络传输失败或返回非 2xx/3xx 状态码，返回 [`Error::Transport`] 或 [`Error::Http`]。
     /// - 重定向响应缺少非空 `Location` 头或目标 URL 构造失败时，返回 [`Error::Decode`]。
     pub async fn service_sso_url(&self, service: Service) -> Result<String> {
         match service {
             Service::Email => self.email_login_url().await,
-            Service::Library => self.library_login_url().await,
-            Service::LibraryReservation => self.library_reservation_login_url().await,
-            Service::Leave => self.leave_login_url().await,
+            Service::Library => self.cas_login_url(LIBRARY_URL).await,
+            Service::LibraryReservation => self.cas_login_url(LIBRARY_RESERVATION_URL).await,
+            Service::Leave => self.cas_login_url(LEAVE_URL).await,
             Service::SportsVenueReservation => {
-                let token = self.user_token().await?;
-                let url =
-                    Url::parse_with_params(SPORTS_VENUE_RESERVATION_URL, [("idToken", token)])
-                        .map_err(Error::decode)?;
-                Ok(url.into())
+                self.cas_login_url(SPORTS_VENUE_RESERVATION_URL).await
             }
-            Service::DigitalLogistics => {
-                self.assign_ticket(DIGITAL_LOGISTICS_URL, "数字后勤平台")
-                    .await
-            }
+            Service::DigitalLogistics => self.cas_login_url(DIGITAL_LOGISTICS_URL).await,
             Service::PresidentMailbox => self.token_login_url(PRESIDENT_MAILBOX_URL).await,
             Service::Ecard => self.token_login_url(ECARD_URL).await,
             Service::UndergradEas(service) => self.undergrad_eas_login_url(service).await,
         }
     }
 
-    /// 校园邮箱经门户接口单点登录，不走通用 CAS `service` 票据签发。
+    /// 校园邮箱经门户接口单点登录，不走通用 CAS `service` 入口。
     async fn email_login_url(&self) -> Result<String> {
         let token = self.user_token().await?;
         let response = fetch_email_login_redirect(&self.inner.http, &token).await?;
         extract_redirect_location(response, "邮箱")
     }
 
-    async fn library_login_url(&self) -> Result<String> {
-        self.assign_ticket(LIBRARY_URL, "图书馆").await
-    }
-
-    async fn library_reservation_login_url(&self) -> Result<String> {
-        self.assign_ticket(LIBRARY_RESERVATION_URL, "图书馆空间预约")
-            .await
-    }
-
-    async fn leave_login_url(&self) -> Result<String> {
-        self.assign_ticket(LEAVE_URL, "请假系统").await
+    /// 在 CAS 登录入口上拼接 `service` 与 `idToken` 参数，在本地构造单点登录跳转地址。
+    async fn cas_login_url(&self, service: &str) -> Result<String> {
+        let token = self.user_token().await?;
+        let url = Url::parse_with_params(
+            &format!("{CAS_URL}/cas/login"),
+            [("service", service), ("idToken", token.as_str())],
+        )
+        .map_err(Error::decode)?;
+        Ok(url.into())
     }
 
     /// 在 `base` 上追加 `token` 查询参数，供直接认可 CAS 用户令牌的业务系统使用。
@@ -805,6 +798,10 @@ impl CasClient {
         Ok(url.into())
     }
 
+    #[expect(
+        dead_code,
+        reason = "保留 CAS 服务端票据签发入口，供后续仅支持一次性 ST 重定向的业务系统使用"
+    )]
     async fn assign_ticket(&self, service: &str, system_name: &str) -> Result<String> {
         let token = self.user_token().await?;
         let request = self
